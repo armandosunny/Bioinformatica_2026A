@@ -1,0 +1,720 @@
+# Instalar solo si no están
+# install.packages(c("rentrez", "ape", "seqinr", "Biostrings", "msa", "phangorn", "ggtree"))
+
+library(rentrez)
+library(ape)
+library(seqinr)
+library(Biostrings)
+library(msa)
+library(phangorn)
+library(ggtree)
+library(ggplot2)
+
+############################################################
+## 1. PAQUETES
+############################################################
+
+# install.packages(c("rentrez", "seqinr", "ape"))
+
+library(rentrez)
+library(seqinr)
+library(ape)
+
+############################################################
+## 2. ESPECIES
+############################################################
+
+species <- c(
+  "Passer domesticus",
+  "Columba livia",
+  "Turdus migratorius"
+)
+
+############################################################
+## 3. DESCARGAR SECUENCIAS COI
+############################################################
+
+seq_list <- list()
+
+for (sp in species) {
+  cat("Descargando:", sp, "\n")
+  
+  query <- paste0(
+    sp,
+    "[Organism] AND (COI[Gene] OR cox1[Gene])"
+  )
+  
+  search <- entrez_search(
+    db = "nuccore",
+    term = query,
+    retmax = 20
+  )
+  
+  if (length(search$ids) > 0) {
+    fetch <- entrez_fetch(
+      db = "nuccore",
+      id = search$ids,
+      rettype = "fasta",
+      retmode = "text"
+    )
+    
+    seqs <- read.fasta(textConnection(fetch))
+    seq_list <- c(seq_list, seqs)
+  }
+}
+
+cat("Total de secuencias descargadas:", length(seq_list), "\n")
+
+############################################################
+## 4. GUARDAR FASTA ORIGINAL (PASO CLAVE)
+############################################################
+
+write.fasta(
+  sequences = seq_list,
+  names     = names(seq_list),
+  file.out  = "COI_raw.fasta"
+)
+
+############################################################
+## 5. LEER FASTA CORRECTAMENTE
+############################################################
+
+dna_raw <- read.dna(
+  "COI_raw.fasta",
+  format = "fasta"
+)
+
+############################################################
+## 6. EXPLORAR LONGITUDES (AHORA SÍ)
+############################################################
+
+len <- sapply(dna_raw, length)
+
+summary(len)
+
+hist(
+  len,
+  breaks = 30,
+  main = "Distribución de longitudes COI",
+  xlab = "Longitud (bp)"
+)
+
+############################################################
+## 7. FILTRAR COI REALISTA
+############################################################
+
+dna_coi <- dna_raw[len > 500 & len < 1600]
+
+cat("Secuencias COI filtradas:", length(dna_coi), "\n")
+
+summary(sapply(dna_coi, length))
+
+############################################################
+## 8. GUARDAR FASTA LIMPIO
+############################################################
+
+write.dna(
+  dna_coi,
+  file = "COI_clean.fasta",
+  format = "fasta"
+)
+
+cat("✔ COI_clean.fasta generado correctamente\n")
+
+
+#Leer FASTA con Biostrings y alinear (ClustalW)
+dna_strings <- readDNAStringSet("COI_clean.fasta")
+
+aln <- msa(
+  dna_strings,
+  method = "ClustalW"
+)
+
+dna_aln <- as.DNAbin(aln)
+
+dim(as.matrix(dna_aln))
+
+
+#Selección del mejor modelo de evolución molecular (DNA)
+
+##Convertir alineamiento a phyDat
+
+dna_phy <- phyDat(dna_aln, type = "DNA")
+
+mt <- modelTest(
+  dna_phy,
+  G = TRUE,   # Gamma (heterogeneidad de tasas)
+  I = TRUE    # Sitios invariantes
+)
+
+#Ver resumen general
+
+dim(mt)
+
+
+mt[order(mt$AIC), ][1:10, ]
+
+mt[order(mt$AICc), ][1:10, ]
+
+mt[order(mt$BIC), ][1:10, ]
+
+#Extraer automáticamente el mejor modelo (AICc)
+
+best_model <- mt[which.min(mt$AICc), ]
+best_model
+
+
+
+
+
+####phangorn NO implementa directamente TVM
+####TVM es un submodelo de GTR, con algunas tasas iguales y otras distintas.
+#Usar GTR+I como modelo aproximado, porque:
+
+#GTR contiene a TVM
+
+#La diferencia de AICc con GTR+I es mínima
+
+
+
+
+
+#Árbol filogenético por Máxima Verosimilitud (ML)
+
+
+
+library(phangorn)
+library(ape)
+
+# 1. Convertir alineamiento a phyDat (si no existe)
+dna_phy <- phyDat(dna_aln, type = "DNA")
+
+# 2. Árbol inicial (Neighbor-Joining)
+dist <- dist.dna(dna_aln, model = "K80")
+tree_nj <- nj(dist)
+
+# 3. Objeto inicial de verosimilitud (ESTE ES 'fit')
+fit <- pml(tree_nj, dna_phy)
+
+
+fit_ml_trace <- optim.pml(
+  fit,
+  model = "GTR",
+  optGamma = FALSE,
+  optInv = TRUE,
+  rearrangement = "stochastic",
+  control = pml.control(trace = 1)
+)
+
+###arbol
+
+
+library(phangorn)
+library(ape)
+library(ggtree)
+library(ggplot2)
+
+
+# Árbol ML final
+tree_ml <- fit_ml_trace$tree
+
+
+set.seed(123)
+
+bs <- bootstrap.pml(
+  fit_ml_trace,
+  bs = 100,        # para clase está perfecto
+  optNni = TRUE,
+  control = pml.control(trace = 0)
+)
+
+# Asignar bootstrap al árbol
+tree_bs <- plotBS(tree_ml, bs, p = 50, type = "none")
+
+
+tree_rooted <- midpoint(tree_bs)
+
+
+
+p <- ggtree(
+  tree_rooted,
+  size = 0.9,
+  color = "gray30"
+) +
+  geom_tiplab(
+    size = 4,
+    fontface = "italic",
+    color = "black"
+  ) +
+  geom_nodelab(
+    aes(label = label),
+    size = 3,
+    color = "steelblue",
+    hjust = -0.3
+  ) +
+  theme_tree2() +
+  ggtitle("Árbol filogenético ML (COI, GTR+I)") +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold")
+  )
+
+p
+
+#otro arbol
+
+
+p2 <- ggtree(
+  tree_rooted,
+  layout = "rectangular",
+  size = 1
+) %<+% as.data.frame(tree_rooted$tip.label) +
+  geom_tiplab(
+    size = 4.5,
+    fontface = "italic",
+    offset = 0.01
+  ) +
+  geom_nodelab(
+    aes(label = label),
+    size = 3,
+    color = "#1f78b4"
+  ) +
+  theme_tree2() +
+  labs(
+    title = "Maximum Likelihood phylogeny",
+    subtitle = "COI barcode — GTR + I model",
+    caption = "Bootstrap values ≥ 50%"
+  )
+
+p2
+
+
+
+###Guardar la figura
+
+ggsave(
+  "Ambystoma_COI_ML_tree.pdf",
+  p2,
+  width = 10,
+  height = 8
+)
+
+ggsave(
+  "Ambystoma_COI_ML_tree.png",
+  p2,
+  width = 10,
+  height = 8,
+  dpi = 300
+)
+
+
+
+###Filogenia ML + variables biotecnológicas / paisaje (heatmap)
+
+
+
+############################################################
+### AGREGAR DATOS EXTRA A LA FILOGENIA (EJEMPLO DIDÁCTICO)
+############################################################
+
+# Usamos el árbol ML ya obtenido
+tree_final <- tree_rooted
+class(tree_final)   # debe ser "phylo"
+
+
+############################################################
+### GENERAR VARIABLES FICTICIAS (biotecnología / paisaje)
+############################################################
+
+set.seed(42)
+
+tipos <- tree_final$tip.label
+
+traits <- data.frame(
+  Temp_tolerance   = runif(length(tipos), 10, 35),      # tolerancia térmica
+  Enzyme_activity  = rnorm(length(tipos), 100, 15),     # actividad enzimática
+  Altitude         = runif(length(tipos), 1500, 3500),  # altitud
+  Human_pressure   = runif(length(tipos), 0, 1)         # presión humana
+)
+
+rownames(traits) <- tipos
+
+# Escalar variables (muy importante para heatmaps)
+traits_scaled <- scale(traits)
+
+
+############################################################
+### ÁRBOL FILOGENÉTICO (ggtree)
+############################################################
+
+library(ggtree)
+library(ggplot2)
+
+p_tree <- ggtree(tree_final, layout = "rectangular") +
+  geom_tiplab(
+    size = 4.5,
+    fontface = "italic",
+    offset = 0.01
+  ) +
+  theme_tree2() +
+  labs(
+    title = "Maximum Likelihood phylogeny",
+    subtitle = "COI barcode — GTR + I model"
+  )
+
+p_tree   # visualizar árbol
+
+
+############################################################
+### PREPARAR DATOS PARA HEATMAP
+############################################################
+
+library(tidyr)
+library(dplyr)
+
+traits_df <- as.data.frame(traits_scaled)
+traits_df$Species <- rownames(traits_df)
+
+traits_long <- pivot_longer(
+  traits_df,
+  cols = -Species,
+  names_to = "Trait",
+  values_to = "Value"
+)
+
+# Asegurar el mismo orden que el árbol
+traits_long$Species <- factor(
+  traits_long$Species,
+  levels = rev(tree_final$tip.label)
+)
+
+
+############################################################
+### HEATMAP DE VARIABLES
+############################################################
+
+p_heat <- ggplot(traits_long, aes(Trait, Species, fill = Value)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(
+    low = "#2166ac",
+    mid = "white",
+    high = "#b2182b",
+    midpoint = 0,
+    name = "Valor\nestandarizado"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.title = element_blank(),
+    panel.grid = element_blank()
+  )
+
+
+############################################################
+### COMBINAR ÁRBOL + HEATMAP
+############################################################
+
+library(cowplot)
+
+plot_grid(
+  p_tree,
+  p_heat,
+  ncol = 2,
+  rel_widths = c(1, 0.8)
+)
+
+
+
+
+
+####Distancia genética (desde el alineamiento COI)
+
+library(ape)
+
+# Distancia genética (Kimura 2 parámetros)
+genetic_dist <- dist.dna(
+  dna_aln,
+  model = "K80",
+  pairwise.deletion = TRUE
+)
+
+genetic_dist
+
+
+#Distancia en rasgos (biotecnológicos / paisaje)
+
+# Distancia euclidiana en rasgos
+trait_dist <- dist(
+  traits_scaled,
+  method = "euclidean"
+)
+
+trait_dist
+
+
+
+###Correlación entre matrices (Mantel test)
+library(vegan)
+
+set.seed(123)
+
+mantel_result <- mantel(
+  genetic_dist,
+  trait_dist,
+  method = "pearson",
+  permutations = 999
+)
+
+mantel_result
+
+
+####scatter plot
+
+
+# Convertir matrices a data.frame
+df_plot <- data.frame(
+  Genetic = as.vector(genetic_dist),
+  Traits  = as.vector(trait_dist)
+)
+
+# Quitar ceros y duplicados (parte superior de la matriz)
+df_plot <- df_plot[df_plot$Genetic > 0, ]
+
+library(ggplot2)
+
+ggplot(df_plot, aes(Genetic, Traits)) +
+  geom_point(size = 3, alpha = 0.7, color = "#1f78b4") +
+  geom_smooth(method = "lm", se = TRUE, color = "black") +
+  theme_minimal() +
+  labs(
+    title = "Relación entre distancia genética y distancia en rasgos",
+    subtitle = "COI (K80) vs variables biotecnológicas / paisaje",
+    x = "Distancia genética",
+    y = "Distancia en rasgos"
+  )
+
+
+###por rasgo individual
+
+
+# Correlación genética vs un solo rasgo
+trait_single <- dist(traits_scaled[, "Temp_tolerance"])
+
+mantel(
+  genetic_dist,
+  trait_single,
+  permutations = 999
+)
+
+###Selección de candidatos para un bioproceso
+
+# Ranking biotecnológico simple
+traits_rank <- traits_df %>%
+  mutate(
+    Biotech_score = (
+      Temp_tolerance +
+      Enzyme_activity +
+      Altitude -
+      Human_pressure
+    ) / 4
+  ) %>%
+  arrange(desc(Biotech_score))
+
+traits_rank
+
+#PCA funcional
+
+pca_traits <- prcomp(traits_scaled, scale. = FALSE)
+
+summary(pca_traits)
+
+library(ggfortify)
+
+autoplot(
+  pca_traits,
+  data = traits_df,
+  label = TRUE,
+  label.size = 4
+) +
+  theme_minimal() +
+  labs(
+    title = "Espacio funcional biotecnológico",
+    subtitle = "Agrupamiento por desempeño funcional"
+  )
+
+
+#Clustering funcional (selección industrial)
+
+
+dist_traits <- dist(traits_scaled)
+
+hc <- hclust(dist_traits, method = "ward.D2")
+
+plot(
+  hc,
+  main = "Clustering funcional de organismos",
+  xlab = "",
+  sub = ""
+)
+
+
+##¿Qué rasgo explica más la variación funcional?
+
+
+apply(traits_scaled, 2, var)
+boxplot(
+  traits_scaled,
+  col = "lightblue",
+  las = 2,
+  main = "Variabilidad de rasgos biotecnológicos"
+)
+
+
+#####¿cómo saber qué individuos usar para un rasgo específico?
+
+# Seleccionar top 3 individuos por actividad enzimática
+top_enzyme <- traits_df %>%
+  arrange(desc(Enzyme_activity)) %>%
+  slice(1:3)
+
+top_enzyme
+
+
+# Cargas de los rasgos en el PCA
+loadings <- as.data.frame(pca_traits$rotation)
+
+loadings
+
+
+library(factoextra)
+
+fviz_pca_var(
+  pca_traits,
+  col.var = "contrib",
+  gradient.cols = c("blue", "yellow", "red"),
+  repel = TRUE
+)
+
+
+
+# Definir pesos biotecnológicos
+weights <- c(
+  Temp_tolerance  = 0.4,
+  Enzyme_activity = 0.4,
+  Altitude        = 0.1,
+  Human_pressure  = -0.1
+)
+
+# Calcular score funcional ponderado
+traits_df$Functional_score <- as.matrix(traits_df[, names(weights)]) %*% weights
+
+# Ranking funcional
+traits_df %>%
+  arrange(desc(Functional_score))
+
+
+
+library(ggplot2)
+
+pca_scores <- as.data.frame(pca_traits$x)
+pca_scores$Species <- rownames(pca_scores)
+
+# Unir con score funcional
+pca_scores <- merge(
+  pca_scores,
+  traits_df[, c("Species", "Functional_score")],
+  by = "Species"
+)
+
+ggplot(pca_scores, aes(PC1, PC2)) +
+  geom_point(aes(color = Functional_score), size = 4) +
+  scale_color_gradient(low = "lightblue", high = "red") +
+  geom_text(aes(label = Species), vjust = -1) +
+  theme_minimal() +
+  labs(
+    title = "Espacio funcional y desempeño biotecnológico",
+    subtitle = "Los mejores candidatos destacan en el PCA",
+    color = "Score funcional"
+  )
+
+
+##heatmap
+
+library(tidyverse)
+
+# Pasar a formato largo
+heat_df <- as.data.frame(traits_scaled) %>%
+  mutate(Species = rownames(traits_scaled)) %>%
+  pivot_longer(
+    cols = -Species,
+    names_to = "Trait",
+    values_to = "Value"
+  )
+
+
+library(ggplot2)
+
+ggplot(heat_df, aes(Trait, Species, fill = Value)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(
+    low = "#2166ac",
+    mid = "white",
+    high = "#b2182b",
+    midpoint = 0,
+    name = "Desempeño\n(estandarizado)"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Heatmap funcional biotecnológico",
+    subtitle = "¿Qué organismos destacan en cada rasgo?",
+    x = "Rasgo",
+    y = "Organismo"
+  )
+
+
+
+###
+
+
+# Reordenar especies según score funcional
+heat_df$Species <- factor(
+  heat_df$Species,
+  levels = traits_df %>%
+    arrange(desc(Functional_score)) %>%
+    pull(Species)
+)
+
+
+ggplot(heat_df, aes(Trait, Species, fill = Value)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(
+    low = "#2166ac",
+    mid = "white",
+    high = "#b2182b",
+    midpoint = 0
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Heatmap funcional biotecnológico",
+    subtitle = "Organismos ordenados por desempeño global",
+    x = "Rasgo",
+    y = "Organismo"
+  )
+
+
+###Marcar “útiles para cada rasgo” (nivel aplicado)
+
+
+top_traits <- traits_df %>%
+  pivot_longer(
+    cols = -c(Species, Functional_score),
+    names_to = "Trait",
+    values_to = "Value"
+  ) %>%
+  group_by(Trait) %>%
+  slice_max(Value, n = 3)
+
+top_traits
+
+
+####El score funcional nos dice quién gana el campeonato completo.
+####El heatmap nos dice quién gana cada prueba.”
