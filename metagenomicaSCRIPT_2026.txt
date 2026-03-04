@@ -1,0 +1,100 @@
+library(SRAdb)
+library(rentrez)
+library(stringr)
+
+
+
+
+library(dada2)
+packageVersion("dada2")
+library(ggplot2)
+
+
+
+# ================================
+# Descargar datos SRA (solo 8 muestras)
+# BioProject: PRJNA428495
+# ================================
+
+options(timeout = 600)
+
+bioproject <- "PRJNA428495"
+
+# API de ENA para obtener runs
+url <- paste0(
+"https://www.ebi.ac.uk/ena/portal/api/filereport?accession=",
+bioproject,
+"&result=read_run",
+"&fields=run_accession,fastq_ftp",
+"&format=tsv"
+)
+
+ena_data <- read.delim(url, header = TRUE)
+
+# seleccionar solo 4 muestras
+ena_data <- ena_data[1:4,]
+
+ena_data
+
+
+
+
+
+
+###construir url de descarga
+
+
+urls <- ena_data$fastq_ftp
+
+
+
+###descargar secuencias
+
+dir.create("SRA_download", showWarnings = FALSE)
+
+for(i in seq_along(urls)){
+  
+  files <- strsplit(urls[i], ";")[[1]]
+  
+  for(f in files){
+    
+    f <- paste0("https://", f)
+    
+    dest <- paste0("SRA_download/", basename(f))
+    
+    if(!file.exists(dest)){
+      
+      download.file(
+        f,
+        destfile = dest,
+        mode = "wb",
+        method = "libcurl"
+      )
+      
+      print(paste("Downloaded:", basename(f)))
+    }
+  }
+}
+
+
+### ver archivos
+list.files("SRA_download")
+
+#### preparar archivos DADA2
+
+library(dada2)
+
+path <- "SRA_download"
+
+fnFs <- sort(list.files(path, pattern="_1.fastq.gz", full.names=TRUE))
+fnRs <- sort(list.files(path, pattern="_2.fastq.gz", full.names=TRUE))
+
+sampleNames <- sapply(strsplit(basename(fnFs), "_"), `[`, 1)
+
+fnFs
+fnRs
+
+
+#####ir a tutorial en linea#####
+
+#http://www.castrolab.org/teaching/data_analysis/intro-16s.html
